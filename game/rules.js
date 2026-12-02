@@ -1,7 +1,7 @@
 'use strict';
 const { ROLES } = require('./roles');
-const DEFAULT_RULES = { witchSelfSave: 'firstNight', witchBothSameNight: false, guardSameTwice: false, guardAndSaveDies: true, hunterShootWhenPoisoned: false, winMode: 'side' };
-const RULE_OPTS = { witchSelfSave: ['never', 'firstNight', 'always'], witchBothSameNight: [true, false], guardSameTwice: [true, false], guardAndSaveDies: [true, false], hunterShootWhenPoisoned: [true, false], winMode: ['side', 'all'] };
+const DEFAULT_RULES = { witchSelfSave: 'firstNight', witchBothSameNight: false, guardSameTwice: false, guardAndSaveDies: true, hunterShootWhenPoisoned: false, winMode: 'side', sheriff: true };
+const RULE_OPTS = { witchSelfSave: ['never', 'firstNight', 'always'], witchBothSameNight: [true, false], guardSameTwice: [true, false], guardAndSaveDies: [true, false], hunterShootWhenPoisoned: [true, false], winMode: ['side', 'all'], sheriff: [true, false] };
 
 // in: {wolf, guard, save, poison}（座位號，0 代表沒有）→ [{seat, cause}]
 function resolveNight({ wolf, guard, save, poison }, rules) {
