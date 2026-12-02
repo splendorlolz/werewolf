@@ -5,7 +5,7 @@ const { DEFAULT_RULES, RULE_OPTS, resolveNight, checkWin } = require('./rules');
 const E = m => new Error(m);
 const rnd = n => crypto.randomInt(n);
 const DEF_TIME = { buffer: 10000, close: 5000, fakeMin: 10000, fakeMax: 25000, stepTimeout: 120000 };
-const HOST_ACTS = ['kick', 'count', 'deal', 'rule', 'bc', 'host', 'start', 'again', 'skip', 'startVote', 'endVote'];
+const HOST_ACTS = ['kick', 'count', 'deal', 'rule', 'bc', 'host', 'start', 'again', 'skip', 'startVote', 'endVote', 'endSign', 'endShVote', 'startSheriff', 'skipSheriff'];
 
 class Room {
   constructor(code, time = {}, onChange = () => {}) {
@@ -14,7 +14,7 @@ class Room {
     this.rules = { ...DEFAULT_RULES }; this.dealMode = 'physical';
     this.reset(); this.ann = []; this.annId = 0; this.touch();
   }
-  reset() { this.phase = 'lobby'; this.round = 0; this.stage = null; this.step = null; this.log = []; this.nlog = []; this.pending = []; this.lastVote = null; this.winner = null; this.lastGuard = 0; this.potion = { save: true, poison: true }; clearTimeout(this.timer); }
+  reset() { this.phase = 'lobby'; this.round = 0; this.stage = null; this.step = null; this.log = []; this.nlog = []; this.pending = []; this.lastVote = null; this.winner = null; this.lastGuard = 0; this.sheriff = 0; this.potion = { save: true, poison: true }; clearTimeout(this.timer); }
   touch() { this.last = Date.now(); }
   say(t) { this.ann.push({ id: ++this.annId, text: t }); if (this.ann.length > 20) this.ann.shift(); }
   emit() { this.touch(); this.onChange(this); }
@@ -54,6 +54,14 @@ class Room {
       const s = +m.target || 0; if (s) this.alive(s);
       this.votes[p.id] = s;
       if (this.players.filter(q => q.alive).every(q => this.votes[q.id] !== undefined)) this.resolveVote();
+    } else if (t === 'run') {
+      if (this.phase !== 'day' || this.stage !== 'sh_sign' || !p.alive) throw E('現在不能報名');
+      this.signs[p.id] = !!m.run;
+    } else if (t === 'shvote') {
+      if (this.phase !== 'day' || this.stage !== 'sh_vote' || !p.alive || this.cands.includes(p.seat)) throw E('現在不能投票');
+      const s = +m.target || 0; if (s && !this.cands.includes(s)) throw E('請選擇候選人');
+      this.shv[p.id] = s;
+      if (this.shVoters().every(q => this.shv[q.id] !== undefined)) this.resolveSh();
     } else throw E('未知操作');
     this.emit();
   }
@@ -75,9 +83,13 @@ class Room {
       case 'again': if (this.phase !== 'ended') throw E('遊戲尚未結束'); this.reset(); this.players.forEach(x => { x.role = null; x.alive = true; x.ok = false; x.seerLog = []; }); break;
       case 'skip':
         if (this.phase === 'night' && this.stage === 'open') this.finishStep();
-        else if (this.phase === 'day' && this.stage === 'confirm') { this.pending.forEach(e => e.ok = true); this.checkQueue(); }
+        else if (this.phase === 'day' && this.stage === 'confirm') { this.pending.forEach(e => { if (e.seat === this.sheriff) this.sheriff = 0; e.ok = true; }); this.checkQueue(); }
         break;
       case 'startVote': if (this.phase !== 'day' || this.stage !== 'discuss') throw E('現在不能開始投票'); this.stage = 'vote'; this.votes = {}; this.say('討論結束，請開始投票'); break;
+      case 'startSheriff': if (this.phase !== 'day' || this.stage !== 'sh_ask') throw E('現在不能開始競選'); this.stage = 'sh_sign'; this.signs = {}; this.say('現在進行警長競選，想參選的玩家請在手機上按「我要參選」'); break;
+      case 'skipSheriff': if (this.phase !== 'day' || this.stage !== 'sh_ask') throw E('現在不能略過'); this.announce(); break;
+      case 'endSign': if (this.phase !== 'day' || this.stage !== 'sh_sign') throw E('現在不是報名階段'); this.startShVote(); break;
+      case 'endShVote': if (this.phase !== 'day' || this.stage !== 'sh_vote') throw E('現在不是警長投票'); this.resolveSh(); break;
       case 'endVote': if (this.phase !== 'day' || this.stage !== 'vote') throw E('現在不是投票階段'); this.resolveVote(); break;
     }
   }
@@ -156,10 +168,32 @@ class Room {
   dawn() {
     const na = this.na;
     const d = resolveNight({ wolf: na.wolfT, guard: na.guard, save: na.save ? na.wolfT : 0, poison: na.poison }, this.rules);
-    this.lastGuard = na.guard; this.phase = 'day'; this.stage = 'confirm'; this.pending = [];
+    this.lastGuard = na.guard; this.phase = 'day'; this.pending = []; this.dawnD = d;
     this.say('天亮了，請大家睜眼');
+    if (this.round === 1 && this.rules.sheriff) { this.stage = 'sh_ask'; this.say('請房主選擇：開始競選警長，或直接宣布死訊'); return; }
+    this.announce();
+  }
+  announce() { // 公布死訊
+    const d = this.dawnD; this.stage = 'confirm';
     this.say(d.length ? `昨晚死亡的是 ${d.map(x => x.seat).sort((a, b) => a - b).join('、')} 號` : '昨晚是平安夜');
     this.kill(d); this.next = 'discuss'; this.checkQueue();
+  }
+  // ---- 警長競選（第一天公布死訊前）----
+  shVoters() { return this.players.filter(q => q.alive && !this.cands.includes(q.seat)); }
+  startShVote() {
+    this.cands = this.players.filter(q => q.alive && this.signs[q.id]).map(q => q.seat).sort((a, b) => a - b);
+    if (!this.cands.length) { this.say('沒有人參選，本局沒有警長'); return this.announce(); }
+    if (this.cands.length === 1) { this.sheriff = this.cands[0]; this.say(`只有 ${this.sheriff} 號參選，自動當選警長`); return this.announce(); }
+    this.stage = 'sh_vote'; this.shv = {};
+    this.say(`警長候選人：${this.cands.join('、')} 號，沒有參選的玩家請投票`);
+    if (!this.shVoters().length) this.resolveSh();
+  }
+  resolveSh() {
+    const cnt = {}; for (const q of this.shVoters()) { const t = this.shv[q.id] || 0; if (t) cnt[t] = (cnt[t] || 0) + 1; }
+    const max = Math.max(0, ...Object.values(cnt)), top = Object.keys(cnt).filter(k => cnt[k] === max);
+    if (max && top.length === 1) { this.sheriff = +top[0]; this.say(`${this.sheriff} 號當選警長`); this.log.push(`警長：${this.sheriff}號`); }
+    else this.say('警長競選平票或無人投票，本局沒有警長');
+    this.announce();
   }
 
   // ---- 白天 ----
@@ -172,11 +206,14 @@ class Room {
   dayConfirm(p, m) {
     const e = this.phase === 'day' && this.stage === 'confirm' && this.pending.find(x => x.seat === p.seat && !x.ok);
     if (!e) throw E('不需要確認');
-    if (p.role === 'hunter' && (e.cause !== 'poison' || this.rules.hunterShootWhenPoisoned)) {
-      if (m.shoot === undefined) throw E('請選擇是否開槍');
-      const s = +m.shoot;
-      if (s) { this.alive(s); this.say(`${p.seat}號是獵人，開槍帶走了${s}號`); this.kill([{ seat: s, cause: 'shot' }]); }
-    }
+    const hs = p.role === 'hunter' && (e.cause !== 'poison' || this.rules.hunterShootWhenPoisoned), isS = p.seat === this.sheriff;
+    if (hs && m.shoot === undefined) throw E('請選擇是否開槍');
+    if (isS && m.badge === undefined) throw E('請選擇警徽移交對象');
+    const s = hs ? +m.shoot || 0 : 0, b = isS ? +m.badge || 0 : 0;
+    if (s) this.alive(s); if (b) this.alive(b);
+    if (b && b === s) throw E('警徽不能移交給被你帶走的人');
+    if (isS) { this.sheriff = b; this.say(b ? `警長${p.seat}號把警徽移交給${b}號` : `警長${p.seat}號的警徽消失了`); }
+    if (s) { this.say(`${p.seat}號是獵人，開槍帶走了${s}號`); this.kill([{ seat: s, cause: 'shot' }]); }
     e.ok = true; this.checkQueue();
   }
   checkQueue() {
@@ -189,9 +226,9 @@ class Room {
   }
   resolveVote() {
     const cnt = {}, detail = [];
-    for (const p of this.players.filter(q => q.alive)) { const t = this.votes[p.id] || 0; detail.push({ from: p.seat, to: t }); if (t) cnt[t] = (cnt[t] || 0) + 1; }
+    for (const p of this.players.filter(q => q.alive)) { const t = this.votes[p.id] || 0; detail.push({ from: p.seat, to: t }); if (t) cnt[t] = (cnt[t] || 0) + (p.seat === this.sheriff ? 1.5 : 1); }
     const max = Math.max(0, ...Object.values(cnt)), top = Object.keys(cnt).filter(k => cnt[k] === max);
-    this.lastVote = detail; this.log.push(`第${this.round}天投票：` + detail.map(d => `${d.from}→${d.to || '棄票'}`).join('、'));
+    this.lastVote = detail; this.log.push(`第${this.round}天投票：` + detail.map(d => `${d.from}${d.from === this.sheriff ? '(警長1.5票)' : ''}→${d.to || '棄票'}`).join('、'));
     this.pending = []; this.stage = 'confirm'; this.next = 'night';
     if (max && top.length === 1) { this.say(`${top[0]}號 被投票放逐`); this.kill([{ seat: +top[0], cause: 'vote' }]); }
     else this.say('投票結果平票或無人得票，今天沒有人被放逐');
@@ -206,7 +243,7 @@ class Room {
     const v = {
       code: this.code, phase: this.phase, round: this.round, stage: this.stage, step: this.phase === 'night' ? this.step : null,
       roles: ROLES, counts: this.counts, rules: this.rules, dealMode: this.dealMode, config: this.config || null,
-      ann: this.ann.slice(-20),
+      ann: this.ann.slice(-20), sheriff: this.sheriff,
       you: { seat: me.seat, name: me.name, host: me.host, bc: me.bc, alive: me.alive, role: me.role, ok: me.ok },
       players: this.players.map(q => ({ seat: q.seat, name: q.name, alive: q.alive, online: q.conns > 0, host: q.host, bc: q.bc, role: (ended || q === me || wolfMate(q)) ? q.role : undefined })),
     };
@@ -223,7 +260,9 @@ class Room {
     if (this.phase === 'day') {
       v.waitSeats = this.pending.filter(e => !e.ok).map(e => e.seat);
       const e = this.pending.find(x => x.seat === me.seat && !x.ok);
-      if (e) v.mustConfirm = { canShoot: me.role === 'hunter' && (e.cause !== 'poison' || this.rules.hunterShootWhenPoisoned) };
+      if (e) v.mustConfirm = { canShoot: me.role === 'hunter' && (e.cause !== 'poison' || this.rules.hunterShootWhenPoisoned), badge: me.seat === this.sheriff };
+      if (this.stage === 'sh_sign') v.sh = { cands: this.players.filter(q => this.signs[q.id]).map(q => q.seat), mine: this.signs[me.id] };
+      if (this.stage === 'sh_vote') v.sh = { cands: this.cands, voted: this.players.filter(q => this.shv[q.id] !== undefined).map(q => q.seat), canVote: me.alive && !this.cands.includes(me.seat) && this.shv[me.id] === undefined };
       if (this.stage === 'vote') { v.voted = this.players.filter(q => this.votes[q.id] !== undefined).map(q => q.seat); v.canVote = me.alive && this.votes[me.id] === undefined; }
       v.lastVote = this.lastVote;
     }
