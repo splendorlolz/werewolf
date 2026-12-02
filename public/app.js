@@ -1,9 +1,9 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-let S = JSON.parse(localStorage.getItem('ww') || 'null'), V = null, es = null, held = false, sel = null, key = '', wsave = false, speakOn = false, lastId = null, tmr;
+let S = JSON.parse(localStorage.getItem('ww') || 'null'), V = null, es = null, held = false, sel = null, key = '', wsave = false, shootC, speakOn = false, lastId = null, tmr;
 const urlCode = (location.pathname.match(/^\/r\/(\d{4})/) || [])[1] || '';
-const NAMES = { witchSelfSave: '女巫自救', witchBothSameNight: '女巫同晚雙藥', guardSameTwice: '守衛連守同人', guardAndSaveDies: '同守同救死亡', hunterShootWhenPoisoned: '獵人被毒可開槍', winMode: '勝負模式' };
+const NAMES = { witchSelfSave: '女巫自救', witchBothSameNight: '女巫同晚雙藥', guardSameTwice: '守衛連守同人', guardAndSaveDies: '同守同救死亡', hunterShootWhenPoisoned: '獵人被毒可開槍', winMode: '勝負模式', sheriff: '警長競選' };
 const OPTS = { witchSelfSave: [['never', '不可以'], ['firstNight', '僅第一晚'], ['always', '可以']], winMode: [['side', '屠邊'], ['all', '屠城']] };
 const yn = [[true, '是'], [false, '否']];
 const api = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || '錯誤'); return j; }));
@@ -12,7 +12,7 @@ const act = (type, x = {}) => api('/api/action', { code: S.code, token: S.token,
 function connect() {
   if (es) es.close();
   es = new EventSource(`/api/events?code=${S.code}&token=${S.token}`);
-  es.addEventListener('state', e => { V = JSON.parse(e.data); const k = [V.phase, V.round, V.step, V.stage].join(); if (k !== key) { key = k; sel = null; wsave = false; } speak(); render(); });
+  es.addEventListener('state', e => { V = JSON.parse(e.data); const k = [V.phase, V.round, V.step, V.stage].join(); if (k !== key) { key = k; sel = null; wsave = false; shootC = undefined; } speak(); render(); });
   es.addEventListener('kicked', () => leave('你已被移出房間'));
   es.onerror = () => { if (es.readyState === 2) leave('房間已不存在，請重新加入'); };
 }
@@ -23,7 +23,7 @@ function speak() {
   if (V.you.bc && speakOn) a.filter(x => x.id > lastId).forEach(x => { const u = new SpeechSynthesisUtterance(x.text); u.lang = 'zh-TW'; u.rate = .95; const v = speechSynthesis.getVoices().find(v => /zh/i.test(v.lang)); if (v) u.voice = v; speechSynthesis.speak(u); });
   lastId = a[a.length - 1].id;
 }
-const grid = (ok, picked, marks = {}) => `<div class=grid>${V.players.map(p => `<button class="seat ${p.alive ? '' : 'dead'} ${ok(p) ? '' : 'off'} ${picked === p.seat ? 'sel' : ''}" data-seat=${p.seat}><b>${p.seat}</b><small>${esc(p.name)}${marks[p.seat] || ''}</small></button>`).join('')}</div>`;
+const grid = (ok, picked, marks = {}) => `<div class=grid>${V.players.map(p => `<button class="seat ${p.alive ? '' : 'dead'} ${ok(p) ? '' : 'off'} ${picked === p.seat ? 'sel' : ''}" data-seat=${p.seat}><b>${p.seat === V.sheriff ? '👮' : ''}${p.seat}</b><small>${esc(p.name)}${marks[p.seat] || ''}</small></button>`).join('')}</div>`;
 const btn = (a, t, cls = 'big', d = '') => `<button class="${cls}" data-a="${a}" ${d}>${t}</button>`;
 const sel2 = (id, opts, cur) => `<select data-rule="${id}">${opts.map(([v, t]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
 
@@ -36,7 +36,7 @@ function render() {
   const y = V.you, night = V.phase === 'night';
   document.body.className = night ? 'night' : '';
   const stg = night ? `🌙 第${V.round}夜　${V.step ? V.roles[V.step].name + '回合' : ''}` : V.phase === 'day' ? `🌞 第${V.round}天` : V.phase === 'ended' ? '🏁 遊戲結束' : V.phase === 'deal' ? '🃏 發牌' : '🏠 大廳';
-  $('#top').innerHTML = `房號 ${V.code}｜${y.seat}號 ${esc(y.name)}｜${stg}`;
+  $('#top').innerHTML = `房號 ${V.code}｜${y.seat}號 ${esc(y.name)}｜${stg}${V.sheriff ? '｜👮' + V.sheriff + '號' : ''}`;
   $('#ann').textContent = V.ann.length ? V.ann[V.ann.length - 1].text : '';
   let h = '';
   if (y.bc && V.phase !== 'lobby' || y.bc) h += speakOn ? '' : btn('voice', '🔊 啟用語音（廣播機）', 'big red');
@@ -82,16 +82,26 @@ function nightV() {
   return h + (y.host ? btn('skip', '略過目前回合', 'sm') : '');
 }
 function dayV() {
-  const y = V.you; let h = '';
-  if (V.stage === 'confirm') {
-    if (V.mustConfirm) h = V.mustConfirm.canShoot ? `<h2>你已死亡</h2><p>你是獵人，要開槍嗎？</p>${grid(p => p.alive, sel)}${btn('shoot', '開槍', 'big red', sel ? '' : 'disabled')}${btn('noshoot', '不開槍')}` : `<h2>你已死亡</h2>${btn('confirm', '確認')}`;
-    else h = `<h3>等待 ${V.waitSeats.join('、')} 號 確認…</h3>`;
+  const y = V.you, sh = V.sh; let h = '';
+  if (V.stage === 'sh_ask') {
+    h = y.host ? `<h3>👮 警長競選</h3>${btn('startSheriff', '開始競選警長')}${btn('skipSheriff', '直接宣布死訊', 'big red')}` : '<h3>等待房主選擇…</h3>';
+  } else if (V.stage === 'sh_sign') {
+    h = `<h3>👮 警長競選報名</h3><p>候選人：${sh.cands.join('、') || '無'}</p>` + (y.alive ? btn('run', '我要參選', 'big', sh.mine === true ? 'disabled' : '') + btn('norun', '不參選', 'big red', sh.mine === false ? 'disabled' : '') : '') + (y.host ? btn('endSign', '結束報名', 'big') : '');
+  } else if (V.stage === 'sh_vote') {
+    h = `<h3>👮 警長投票（已投：${sh.voted.join('、') || '無'}）</h3><p>候選人：${sh.cands.join('、')}</p>` + (sh.canVote ? `${grid(p => sh.cands.includes(p.seat), sel)}${btn('shvote', '投票', 'big', sel ? '' : 'disabled')}${btn('shvote0', '棄票', 'big red')}` : '<p>候選人不能投票，或你已投票，請等待…</p>') + (y.host ? btn('endShVote', '結束投票', 'sm') : '');
+  } else if (V.stage === 'confirm') {
+    const mc = V.mustConfirm;
+    if (mc) {
+      if (mc.canShoot && shootC === undefined) h = `<h2>你已死亡</h2><p>你是獵人，要開槍嗎？</p>${grid(p => p.alive, sel)}${btn('shoot', '開槍', 'big red', sel ? '' : 'disabled')}${btn('noshoot', '不開槍')}`;
+      else if (mc.badge) h = `<h2>你是警長</h2><p>請選擇警徽移交對象：</p>${grid(p => p.alive, sel)}${btn('badge', '移交警徽', 'big', sel ? '' : 'disabled')}${btn('badge0', '警徽消失', 'big red')}`;
+      else h = `<h2>你已死亡</h2>${btn('confirm', '確認')}`;
+    } else h = `<h3>等待 ${V.waitSeats.join('、')} 號 確認…</h3>`;
     if (y.host) h += btn('skip', '略過等待', 'sm');
   } else if (V.stage === 'discuss') h = '<h3>討論中</h3>' + (y.host ? btn('startVote', '開始投票') : '');
   else if (V.stage === 'vote') {
-    h = `<h3>投票（已投：${V.voted.join('、') || '無'}）</h3>` + (V.canVote ? `${grid(p => p.alive, sel)}${btn('vote', '投票', 'big', sel ? '' : 'disabled')}${btn('vote0', '棄票', 'big red')}` : '<p>等待其他人…</p>') + (y.host ? btn('endVote', '結束投票', 'sm') : '');
+    h = `<h3>投票（已投：${V.voted.join('、') || '無'}）${V.sheriff ? '<br><small class=mut>警長 ' + V.sheriff + ' 號為 1.5 票</small>' : ''}</h3>` + (V.canVote ? `${grid(p => p.alive, sel)}${btn('vote', '投票', 'big', sel ? '' : 'disabled')}${btn('vote0', '棄票', 'big red')}` : '<p>等待其他人…</p>') + (y.host ? btn('endVote', '結束投票', 'sm') : '');
   }
-  if (V.lastVote && V.stage !== 'vote') h += `<div class=box><b>上次投票</b><br>${V.lastVote.map(d => `${d.from}→${d.to || '棄票'}`).join('、')}</div>`;
+  if (V.lastVote && !['vote', 'sh_sign', 'sh_vote'].includes(V.stage)) h += `<div class=box><b>上次投票</b><br>${V.lastVote.map(d => `${d.from}→${d.to || '棄票'}`).join('、')}</div>`;
   return h;
 }
 function ended() {
@@ -103,7 +113,13 @@ const H = {
   voice: async () => { speakOn = true; speechSynthesis.speak(new SpeechSynthesisUtterance('')); try { await navigator.wakeLock.request('screen'); } catch {} render(); },
   guard: () => act('night', { target: sel }), guard0: () => act('night', { target: 0 }), wolf0: () => act('night', { target: 0 }),
   wsave: () => { wsave = !wsave; render(); }, witch: () => act('night', { save: wsave, poison: sel || 0 }), seer: () => act('night', { target: sel }),
-  confirm: () => act('confirm'), shoot: () => act('confirm', { shoot: sel }), noshoot: () => act('confirm', { shoot: 0 }),
+  confirm: () => act('confirm'),
+  shoot: () => V.mustConfirm.badge ? (shootC = sel, sel = null, render()) : act('confirm', { shoot: sel }),
+  noshoot: () => V.mustConfirm.badge ? (shootC = 0, sel = null, render()) : act('confirm', { shoot: 0 }),
+  badge: () => act('confirm', { shoot: shootC, badge: sel }), badge0: () => act('confirm', { shoot: shootC, badge: 0 }),
+  startSheriff: () => act('startSheriff'), skipSheriff: () => act('skipSheriff'),
+  run: () => act('run', { run: true }), norun: () => act('run', { run: false }), endSign: () => act('endSign'),
+  shvote: () => act('shvote', { target: sel }), shvote0: () => act('shvote', { target: 0 }), endShVote: () => act('endShVote'),
   vote: () => act('vote', { target: sel }), vote0: () => act('vote', { target: 0 }),
   start: () => act('start'), skip: () => act('skip'), startVote: () => act('startVote'), endVote: () => act('endVote'), again: () => act('again'),
 };
