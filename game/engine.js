@@ -1,0 +1,234 @@
+'use strict';
+const crypto = require('crypto');
+const { ROLES, NIGHT_ORDER, CALLS } = require('./roles');
+const { DEFAULT_RULES, RULE_OPTS, resolveNight, checkWin } = require('./rules');
+const E = m => new Error(m);
+const rnd = n => crypto.randomInt(n);
+const DEF_TIME = { buffer: 10000, close: 5000, fakeMin: 10000, fakeMax: 25000, stepTimeout: 120000 };
+const HOST_ACTS = ['kick', 'count', 'deal', 'rule', 'bc', 'host', 'start', 'again', 'skip', 'startVote', 'endVote'];
+
+class Room {
+  constructor(code, time = {}, onChange = () => {}) {
+    this.code = code; this.time = { ...DEF_TIME, ...time }; this.onChange = onChange;
+    this.players = []; this.counts = { werewolf: 1, seer: 1, witch: 0, hunter: 0, guard: 0, villager: 2 };
+    this.rules = { ...DEFAULT_RULES }; this.dealMode = 'physical';
+    this.reset(); this.ann = []; this.annId = 0; this.touch();
+  }
+  reset() { this.phase = 'lobby'; this.round = 0; this.stage = null; this.step = null; this.log = []; this.nlog = []; this.pending = []; this.lastVote = null; this.winner = null; this.lastGuard = 0; this.potion = { save: true, poison: true }; clearTimeout(this.timer); }
+  touch() { this.last = Date.now(); }
+  say(t) { this.ann.push({ id: ++this.annId, text: t }); if (this.ann.length > 20) this.ann.shift(); }
+  emit() { this.touch(); this.onChange(this); }
+  setT(fn, ms) { clearTimeout(this.timer); this.timer = setTimeout(() => { fn(); this.emit(); }, ms); if (this.timer.unref) this.timer.unref(); }
+  byToken(t) { return this.players.find(p => p.token === t); }
+  bySeat(s) { return this.players.find(p => p.seat === s); }
+  alive(s) { const t = this.bySeat(+s); if (!t || !t.alive) throw E('請選擇存活的玩家'); return t; }
+
+  add(name, seat) {
+    name = String(name || '').trim().slice(0, 12); seat = +seat;
+    if (!name) throw E('請輸入暱稱');
+    if (!(seat >= 1 && seat <= 20)) throw E('座位號需為 1～20');
+    if (this.phase !== 'lobby') throw E('遊戲已開始，無法加入');
+    if (this.bySeat(seat)) throw E('座位號已被使用');
+    const first = !this.players.length;
+    const p = { id: crypto.randomBytes(6).toString('hex'), token: crypto.randomBytes(16).toString('hex'), seat, name, role: null, alive: true, conns: 0, host: first, bc: first, ok: false, seerLog: [] };
+    this.players.push(p); this.emit(); return p;
+  }
+
+  act(p, m) {
+    const t = m.type;
+    if (HOST_ACTS.includes(t)) { if (!p.host) throw E('只有房主可以操作'); this.hostAct(p, m); }
+    else if (t === 'pick') {
+      if (this.phase !== 'deal' || this.dealMode !== 'physical' || p.ok) throw E('現在不能選身分');
+      const r = m.role;
+      if (!(this.config[r] > 0)) throw E('這局沒有這個角色');
+      if (this.players.filter(q => q !== p && q.role === r).length >= this.config[r]) throw E('人數已滿，請再確認一次你的牌');
+      p.role = r;
+    } else if (t === 'confirm' && this.phase === 'deal') {
+      if (!p.role) throw E('請先選擇你的身分');
+      p.ok = true;
+      if (this.players.every(q => q.ok)) this.beginGame();
+    } else if (t === 'confirm') this.dayConfirm(p, m);
+    else if (t === 'night') this.nightAct(p, m);
+    else if (t === 'vote') {
+      if (this.phase !== 'day' || this.stage !== 'vote' || !p.alive) throw E('現在不能投票');
+      const s = +m.target || 0; if (s) this.alive(s);
+      this.votes[p.id] = s;
+      if (this.players.filter(q => q.alive).every(q => this.votes[q.id] !== undefined)) this.resolveVote();
+    } else throw E('未知操作');
+    this.emit();
+  }
+
+  hostAct(p, m) {
+    const lobby = () => { if (this.phase !== 'lobby') throw E('遊戲已開始'); };
+    switch (m.type) {
+      case 'kick': { lobby(); const q = this.bySeat(+m.seat); if (!q || q === p) throw E('無法踢出'); this.players = this.players.filter(x => x !== q); break; }
+      case 'count': {
+        lobby(); const r = m.role; if (!ROLES[r]) throw E('角色錯誤');
+        const max = ROLES[r].camp === 'god' ? 1 : 20;
+        this.counts[r] = Math.max(0, Math.min(max, this.counts[r] + (+m.delta > 0 ? 1 : -1))); break;
+      }
+      case 'deal': lobby(); if (!['physical', 'random'].includes(m.mode)) throw E('發牌方式錯誤'); this.dealMode = m.mode; break;
+      case 'rule': lobby(); if (!RULE_OPTS[m.key] || !RULE_OPTS[m.key].includes(m.value)) throw E('規則錯誤'); this.rules[m.key] = m.value; break;
+      case 'bc': { const q = this.bySeat(+m.seat); if (!q) throw E('找不到玩家'); this.players.forEach(x => x.bc = false); q.bc = true; break; }
+      case 'host': { const q = this.bySeat(+m.seat); if (!q) throw E('找不到玩家'); p.host = false; q.host = true; break; }
+      case 'start': lobby(); this.start(); break;
+      case 'again': if (this.phase !== 'ended') throw E('遊戲尚未結束'); this.reset(); this.players.forEach(x => { x.role = null; x.alive = true; x.ok = false; x.seerLog = []; }); break;
+      case 'skip':
+        if (this.phase === 'night' && this.stage === 'open') this.finishStep();
+        else if (this.phase === 'day' && this.stage === 'confirm') { this.pending.forEach(e => e.ok = true); this.checkQueue(); }
+        break;
+      case 'startVote': if (this.phase !== 'day' || this.stage !== 'discuss') throw E('現在不能開始投票'); this.stage = 'vote'; this.votes = {}; this.say('討論結束，請開始投票'); break;
+      case 'endVote': if (this.phase !== 'day' || this.stage !== 'vote') throw E('現在不是投票階段'); this.resolveVote(); break;
+    }
+  }
+
+  start() {
+    const n = this.players.length, c = this.counts, tot = Object.values(c).reduce((a, b) => a + b, 0);
+    if (n < 4) throw E('至少需要 4 人');
+    if (tot !== n) throw E(`角色總數(${tot})需等於玩家人數(${n})`);
+    if (c.werewolf < 1) throw E('至少需要 1 隻狼');
+    if (tot - c.werewolf < 1) throw E('至少需要 1 位好人');
+    this.config = { ...c }; this.reset(); this.phase = 'deal';
+    this.players.forEach(p => { p.role = null; p.alive = true; p.ok = false; p.seerLog = []; });
+    if (this.dealMode === 'random') {
+      const deck = []; for (const r in c) for (let i = 0; i < c[r]; i++) deck.push(r);
+      for (let i = deck.length - 1; i > 0; i--) { const j = rnd(i + 1); [deck[i], deck[j]] = [deck[j], deck[i]]; }
+      this.players.forEach((p, i) => p.role = deck[i]);
+    }
+  }
+  beginGame() { this.round = 1; this.say('所有玩家已確認身分，遊戲開始'); this.startNight(); }
+
+  // ---- 夜晚 ----
+  startNight() {
+    this.phase = 'night'; this.stage = null;
+    this.na = { wolf: {}, guard: 0, save: false, poison: 0, wolfT: 0, done: {} };
+    this.steps = NIGHT_ORDER.filter(r => this.config[r] > 0); this.si = -1;
+    this.say(`第 ${this.round} 夜，天黑請閉眼`); this.nextStep();
+  }
+  nextStep() {
+    if (++this.si >= this.steps.length) return this.dawn();
+    const r = this.step = this.steps[this.si]; this.stage = 'open'; this.say(CALLS[r][0]);
+    this.acts = this.players.filter(p => p.alive && p.role === r);
+    if (!this.acts.length) this.setT(() => this.toBuffer(), this.time.fakeMin + rnd(this.time.fakeMax - this.time.fakeMin + 1));
+    else this.setT(() => this.finishStep(), this.time.stepTimeout);
+  }
+  wolfTarget() {
+    const cnt = {}; this.acts.forEach(w => { const t = this.na.wolf[w.id]; if (t !== undefined) cnt[t] = (cnt[t] || 0) + 1; });
+    const max = Math.max(0, ...Object.values(cnt)); const top = Object.keys(cnt).filter(k => cnt[k] === max);
+    return max && top.length === 1 ? +top[0] : 0;
+  }
+  finishStep() {
+    if (this.stage !== 'open') return;
+    if (this.step === 'werewolf') { this.na.wolfT = this.wolfTarget(); this.nlog.push(`第${this.round}夜：狼人${this.na.wolfT ? '擊殺' + this.na.wolfT + '號' : '空刀'}`); }
+    this.toBuffer();
+  }
+  toBuffer() { this.stage = 'buffer'; this.setT(() => { this.say(CALLS[this.step][1]); this.stage = 'close'; this.setT(() => this.nextStep(), this.time.close); }, this.time.buffer); }
+  nightAct(p, m) {
+    if (this.phase !== 'night' || this.stage !== 'open' || p.role !== this.step || !p.alive) throw E('現在不是你的回合');
+    const r = this.step, na = this.na, tg = +m.target || 0, R = this.round;
+    if (r === 'guard') {
+      if (tg) { this.alive(tg); if (tg === this.lastGuard && !this.rules.guardSameTwice) throw E('不能連續兩晚守護同一人'); }
+      na.guard = tg; na.done[p.id] = true; this.nlog.push(`第${R}夜：守衛${tg ? '守護' + tg + '號' : '空守'}`);
+    } else if (r === 'werewolf') {
+      if (tg) this.alive(tg); na.wolf[p.id] = tg;
+      const v = this.acts.map(w => na.wolf[w.id]);
+      if (v.every(x => x !== undefined && x === v[0])) return this.finishStep();
+      return;
+    } else if (r === 'witch') {
+      const sv = !!m.save, ps = +m.poison || 0, pt = this.potion, rl = this.rules;
+      if (sv) {
+        if (!pt.save) throw E('解藥已用過'); if (!na.wolfT) throw E('今晚沒有人被刀');
+        if (na.wolfT === p.seat && (rl.witchSelfSave === 'never' || (rl.witchSelfSave === 'firstNight' && R > 1))) throw E('目前規則不能自救');
+      }
+      if (ps) { if (!pt.poison) throw E('毒藥已用過'); if (this.alive(ps) === p) throw E('不能毒自己'); }
+      if (sv && ps && !rl.witchBothSameNight) throw E('同一晚不能同時使用兩種藥');
+      if (sv) { pt.save = false; na.save = true; this.nlog.push(`第${R}夜：女巫救了${na.wolfT}號`); }
+      if (ps) { pt.poison = false; na.poison = ps; this.nlog.push(`第${R}夜：女巫毒了${ps}號`); }
+      na.done[p.id] = true;
+    } else if (r === 'seer') {
+      const t = this.alive(tg); if (t === p) throw E('不能驗自己');
+      const res = ROLES[t.role].team === 'wolf' ? 'wolf' : 'good';
+      p.seerLog.push({ round: R, seat: tg, res }); na.done[p.id] = true;
+      this.nlog.push(`第${R}夜：預言家查驗${tg}號，結果是${res === 'wolf' ? '狼人' : '好人'}`);
+    }
+    if (this.acts.every(a => na.done[a.id])) this.finishStep();
+  }
+  dawn() {
+    const na = this.na;
+    const d = resolveNight({ wolf: na.wolfT, guard: na.guard, save: na.save ? na.wolfT : 0, poison: na.poison }, this.rules);
+    this.lastGuard = na.guard; this.phase = 'day'; this.stage = 'confirm'; this.pending = [];
+    this.say('天亮了，請大家睜眼');
+    this.say(d.length ? `昨晚死亡的是 ${d.map(x => x.seat).sort((a, b) => a - b).join('、')} 號` : '昨晚是平安夜');
+    this.kill(d); this.next = 'discuss'; this.checkQueue();
+  }
+
+  // ---- 白天 ----
+  kill(list) {
+    for (const { seat, cause } of list) {
+      const p = this.bySeat(seat); p.alive = false; this.pending.push({ seat, cause, ok: false });
+      this.log.push(`第${this.round}天：${seat}號死亡`);
+    }
+  }
+  dayConfirm(p, m) {
+    const e = this.phase === 'day' && this.stage === 'confirm' && this.pending.find(x => x.seat === p.seat && !x.ok);
+    if (!e) throw E('不需要確認');
+    if (p.role === 'hunter' && (e.cause !== 'poison' || this.rules.hunterShootWhenPoisoned)) {
+      if (m.shoot === undefined) throw E('請選擇是否開槍');
+      const s = +m.shoot;
+      if (s) { this.alive(s); this.say(`${p.seat}號是獵人，開槍帶走了${s}號`); this.kill([{ seat: s, cause: 'shot' }]); }
+    }
+    e.ok = true; this.checkQueue();
+  }
+  checkQueue() {
+    if (!this.pending.every(e => e.ok)) { if (!this.pendingSaid) this.say('請死亡的玩家在手機上確認，可發動技能的玩家請決定是否發動'); this.pendingSaid = true; return; }
+    this.pendingSaid = false; this.pending = [];
+    const w = checkWin(this.players, this.config, this.rules);
+    if (w) return this.end(w);
+    if (this.next === 'discuss') { this.stage = 'discuss'; this.say('請依序發言討論，討論結束後由房主開始投票'); }
+    else { this.round++; this.startNight(); }
+  }
+  resolveVote() {
+    const cnt = {}, detail = [];
+    for (const p of this.players.filter(q => q.alive)) { const t = this.votes[p.id] || 0; detail.push({ from: p.seat, to: t }); if (t) cnt[t] = (cnt[t] || 0) + 1; }
+    const max = Math.max(0, ...Object.values(cnt)), top = Object.keys(cnt).filter(k => cnt[k] === max);
+    this.lastVote = detail; this.log.push(`第${this.round}天投票：` + detail.map(d => `${d.from}→${d.to || '棄票'}`).join('、'));
+    this.pending = []; this.stage = 'confirm'; this.next = 'night';
+    if (max && top.length === 1) { this.say(`${top[0]}號 被投票放逐`); this.kill([{ seat: +top[0], cause: 'vote' }]); }
+    else this.say('投票結果平票或無人得票，今天沒有人被放逐');
+    this.checkQueue();
+  }
+  end(w) { clearTimeout(this.timer); this.phase = 'ended'; this.stage = null; this.winner = w; this.say(`遊戲結束，${w === 'wolf' ? '狼人' : '好人'}陣營獲勝`); }
+
+  // ---- 每位玩家專屬的畫面資料（防偷看的關鍵）----
+  view(me) {
+    const ended = this.phase === 'ended', started = !['lobby', 'deal'].includes(this.phase);
+    const wolfMate = q => started && me.role === 'werewolf' && q.role === 'werewolf';
+    const v = {
+      code: this.code, phase: this.phase, round: this.round, stage: this.stage, step: this.phase === 'night' ? this.step : null,
+      roles: ROLES, counts: this.counts, rules: this.rules, dealMode: this.dealMode, config: this.config || null,
+      ann: this.ann.slice(-20),
+      you: { seat: me.seat, name: me.name, host: me.host, bc: me.bc, alive: me.alive, role: me.role, ok: me.ok },
+      players: this.players.map(q => ({ seat: q.seat, name: q.name, alive: q.alive, online: q.conns > 0, host: q.host, bc: q.bc, role: (ended || q === me || wolfMate(q)) ? q.role : undefined })),
+    };
+    if (this.phase === 'deal') { v.taken = {}; this.players.forEach(q => { if (q.role) v.taken[q.role] = (v.taken[q.role] || 0) + 1; }); v.waiting = this.players.filter(q => !q.ok).length; }
+    if (me.role === 'seer') v.you.seerLog = me.seerLog;
+    if (me.role === 'witch') v.you.potion = this.potion;
+    if (this.phase === 'night' && this.stage === 'open' && me.alive && me.role === this.step) {
+      const a = { role: this.step, done: !!this.na.done[me.id] };
+      if (this.step === 'guard') a.last = this.lastGuard;
+      if (this.step === 'werewolf') { a.picks = {}; this.acts.forEach(w => { if (this.na.wolf[w.id] !== undefined) a.picks[w.seat] = this.na.wolf[w.id]; }); }
+      if (this.step === 'witch') a.wolfT = this.potion.save ? this.na.wolfT : 0;
+      v.act = a;
+    }
+    if (this.phase === 'day') {
+      v.waitSeats = this.pending.filter(e => !e.ok).map(e => e.seat);
+      const e = this.pending.find(x => x.seat === me.seat && !x.ok);
+      if (e) v.mustConfirm = { canShoot: me.role === 'hunter' && (e.cause !== 'poison' || this.rules.hunterShootWhenPoisoned) };
+      if (this.stage === 'vote') { v.voted = this.players.filter(q => this.votes[q.id] !== undefined).map(q => q.seat); v.canVote = me.alive && this.votes[me.id] === undefined; }
+      v.lastVote = this.lastVote;
+    }
+    if (ended) { v.winner = this.winner; v.nlog = this.nlog; v.log = this.log; }
+    return v;
+  }
+}
+module.exports = { Room };
