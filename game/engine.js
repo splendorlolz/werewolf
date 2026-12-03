@@ -243,7 +243,7 @@ class Room {
     const v = {
       code: this.code, phase: this.phase, round: this.round, stage: this.stage, step: this.phase === 'night' ? this.step : null,
       roles: ROLES, counts: this.counts, rules: this.rules, dealMode: this.dealMode, config: this.config || null,
-      ann: this.ann.slice(-20), sheriff: this.sheriff,
+      ver: 3, ann: this.ann.slice(-20), sheriff: this.sheriff,
       you: { seat: me.seat, name: me.name, host: me.host, bc: me.bc, alive: me.alive, role: me.role, ok: me.ok },
       players: this.players.map(q => ({ seat: q.seat, name: q.name, alive: q.alive, online: q.conns > 0, host: q.host, bc: q.bc, role: (ended || q === me || wolfMate(q)) ? q.role : undefined })),
     };
