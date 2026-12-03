@@ -1,7 +1,8 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-let S = JSON.parse(localStorage.getItem('ww') || 'null'), V = null, es = null, held = false, sel = null, key = '', wsave = false, shootC, speakOn = false, lastId = null, tmr;
+const VER = 3, NS = new URLSearchParams(location.search).get('p') || ''; // ?p=2 可在同一支手機開多個分頁測試
+let S = JSON.parse(localStorage.getItem('ww' + NS) || 'null'), V = null, es = null, held = false, sel = null, key = '', wsave = false, shootC, speakOn = false, lastId = null, tmr;
 const urlCode = (location.pathname.match(/^\/r\/(\d{4})/) || [])[1] || '';
 const NAMES = { witchSelfSave: '女巫自救', witchBothSameNight: '女巫同晚雙藥', guardSameTwice: '守衛連守同人', guardAndSaveDies: '同守同救死亡', hunterShootWhenPoisoned: '獵人被毒可開槍', winMode: '勝負模式', sheriff: '警長競選' };
 const OPTS = { witchSelfSave: [['never', '不可以'], ['firstNight', '僅第一晚'], ['always', '可以']], winMode: [['side', '屠邊'], ['all', '屠城']] };
@@ -16,7 +17,7 @@ function connect() {
   es.addEventListener('kicked', () => leave('你已被移出房間'));
   es.onerror = () => { if (es.readyState === 2) leave('房間已不存在，請重新加入'); };
 }
-function leave(m) { if (es) es.close(); S = null; V = null; localStorage.removeItem('ww'); if (m) err(m); render(); }
+function leave(m) { if (es) es.close(); S = null; V = null; localStorage.removeItem('ww' + NS); if (m) err(m); render(); }
 function speak() {
   const a = V.ann; if (!a.length) return;
   if (lastId === null) { lastId = a[a.length - 1].id; return; }
@@ -31,7 +32,7 @@ function render() {
   const m = $('#main');
   if (!S || !V) {
     $('#top').textContent = '狼人殺・免上帝'; $('#ann').textContent = ''; document.body.className = '';
-    m.innerHTML = `<h2>加入遊戲</h2><input id=nm maxlength=12 placeholder="暱稱（最多 12 字）" value="${esc(localStorage.getItem('nm') || '')}"><input id=st type=number min=1 max=20 placeholder="座位號 1～20" value="${esc(localStorage.getItem('st') || '')}"><input id=cd inputmode=numeric maxlength=4 placeholder="房號（4 位數）" value="${urlCode}">${btn('join', '加入')}${btn('create', '建立房間', 'big red')}`; return;
+    m.innerHTML = `<h2>加入遊戲</h2><input id=nm maxlength=12 placeholder="暱稱（最多 12 字）" value="${esc(localStorage.getItem('nm' + NS) || '')}"><input id=st type=number min=1 max=20 placeholder="座位號 1～20" value="${esc(localStorage.getItem('st' + NS) || '')}"><input id=cd inputmode=numeric maxlength=4 placeholder="房號（4 位數）" value="${urlCode}">${btn('join', '加入')}${btn('create', '建立房間', 'big red')}`; return;
   }
   const y = V.you, night = V.phase === 'night';
   document.body.className = night ? 'night' : '';
@@ -42,6 +43,7 @@ function render() {
   if (y.bc && V.phase !== 'lobby' || y.bc) h += speakOn ? '' : btn('voice', '🔊 啟用語音（廣播機）', 'big red');
   h += ({ lobby, deal, night: nightV, day: dayV, ended })[V.phase]();
   if (['night', 'day', 'deal'].includes(V.phase) && y.role) h += card();
+  if (V.ver !== VER) h = `<div class=box style="background:#c0392b">⚠️ 程式版本不一致：請確認 GitHub 的 engine.js 與 app.js 都已更新，等 Render 重新部署完成後，重新整理網頁。</div>` + h;
   m.innerHTML = h;
 }
 function card() {
@@ -101,6 +103,7 @@ function dayV() {
   else if (V.stage === 'vote') {
     h = `<h3>投票（已投：${V.voted.join('、') || '無'}）${V.sheriff ? '<br><small class=mut>警長 ' + V.sheriff + ' 號為 1.5 票</small>' : ''}</h3>` + (V.canVote ? `${grid(p => p.alive, sel)}${btn('vote', '投票', 'big', sel ? '' : 'disabled')}${btn('vote0', '棄票', 'big red')}` : '<p>等待其他人…</p>') + (y.host ? btn('endVote', '結束投票', 'sm') : '');
   }
+  if (!h) h = `<h3>等待中…（階段：${esc(V.stage)}）</h3>`;
   if (V.lastVote && !['vote', 'sh_sign', 'sh_vote'].includes(V.stage)) h += `<div class=box><b>上次投票</b><br>${V.lastVote.map(d => `${d.from}→${d.to || '棄票'}`).join('、')}</div>`;
   return h;
 }
@@ -125,8 +128,8 @@ const H = {
 };
 async function doJoin(kind) {
   const name = $('#nm').value.trim(), seat = +$('#st').value, code = $('#cd').value.trim();
-  localStorage.setItem('nm', name); localStorage.setItem('st', seat || '');
-  try { const r = await api('/api/' + kind, { name, seat, code }); S = { code: r.code, token: r.token }; localStorage.setItem('ww', JSON.stringify(S)); lastId = null; connect(); } catch (e) { err(e.message); }
+  localStorage.setItem('nm' + NS, name); localStorage.setItem('st' + NS, seat || '');
+  try { const r = await api('/api/' + kind, { name, seat, code }); S = { code: r.code, token: r.token }; localStorage.setItem('ww' + NS, JSON.stringify(S)); lastId = null; connect(); } catch (e) { err(e.message); }
 }
 document.addEventListener('click', e => {
   const s = e.target.closest('[data-seat]'), b = e.target.closest('[data-a]');
