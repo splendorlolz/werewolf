@@ -35,7 +35,9 @@ const byCamp = (keys, fn) => CAMPS.map(([c, t]) => { const ks = keys.filter(r =>
 const btn = (a, t, cls = 'big', d = '') => `<button class="${cls}" data-a="${a}" ${d}>${t}</button>`;
 const sel2 = (id, opts, cur) => `<select data-rule="${id}">${opts.map(([v, t]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
 
-let notesKey = '';
+let notesKey = '', cSel = null;
+const COLORS = ['#e74c3c', '#ff8a1f', '#f1d400', '#2ecc71', '#3498db'], CNAMES = ['紅', '橘', '黃', '綠', '藍'];
+const markStore = () => { try { return JSON.parse(localStorage.getItem('wwc' + NS + V.code) || '{}'); } catch { return {}; } };
 const noteStore = () => { try { return JSON.parse(localStorage.getItem('wwn' + NS + V.code) || '{}'); } catch { return {}; } };
 function syncNotes() { // 筆記區獨立於 #main，狀態更新時不會重建，所以打字不會被中斷
   const box = $('#notes');
@@ -43,7 +45,10 @@ function syncNotes() { // 筆記區獨立於 #main，狀態更新時不會重建
   box.hidden = false;
   const k = V.code + ':' + V.players.map(p => p.seat + '|' + p.name).join(',');
   if (k !== notesKey) {
-    notesKey = k; const data = noteStore(), list = box.querySelector('.nlist'); list.textContent = '';
+    notesKey = k; cSel = null; const data = noteStore(), list = box.querySelector('.nlist'); list.textContent = '';
+    const cn = box.querySelector('.cnums'), pal = box.querySelector('.cpal'); cn.textContent = '';
+    V.players.forEach(p => { const b = document.createElement('button'); b.className = 'cnum'; b.dataset.cn = p.seat; b.textContent = p.seat; cn.append(b); });
+    if (pal.children.length < 2) COLORS.forEach((c, i) => { const b = document.createElement('button'); b.className = 'cc'; b.dataset.cc = i; b.style.background = c; b.setAttribute('aria-label', CNAMES[i]); pal.append(b); });
     V.players.forEach(p => {
       const row = document.createElement('div'), b = document.createElement('b'), i = document.createElement('input');
       row.className = 'nrow'; row.dataset.n = p.seat; b.textContent = p.seat;
@@ -51,15 +56,24 @@ function syncNotes() { // 筆記區獨立於 #main，狀態更新時不會重建
       row.append(b, i); list.append(row);
     });
   }
-  box.querySelectorAll('.nrow').forEach(r => { const p = V.players.find(q => q.seat === +r.dataset.n); r.classList.toggle('dead', !p.alive); r.classList.toggle('me', p.seat === V.you.seat); });
+  const marks = markStore(), col = s => marks[s] !== undefined ? COLORS[marks[s]] : '';
+  box.querySelectorAll('.nrow').forEach(r => { const p = V.players.find(q => q.seat === +r.dataset.n); r.classList.toggle('dead', !p.alive); r.classList.toggle('me', p.seat === V.you.seat); r.firstChild.style.background = col(p.seat); r.firstChild.style.color = col(p.seat) ? '#111' : ''; });
+  box.querySelectorAll('.cnum').forEach(b => { const s = +b.dataset.cn, p = V.players.find(q => q.seat === s); b.classList.toggle('dead', !p.alive); b.classList.toggle('sel', cSel === s); b.style.background = col(s); b.style.color = col(s) ? '#111' : ''; });
+  box.querySelector('.cpal').classList.toggle('off', !cSel); $('#csel').textContent = cSel ? `標記 ${cSel} 號 →` : '先點上方號碼';
 }
 document.addEventListener('input', e => {
   const s = e.target.dataset && e.target.dataset.note; if (!s || !V) return;
   const d = noteStore(); d[s] = e.target.value; try { localStorage.setItem('wwn' + NS + V.code, JSON.stringify(d)); } catch {}
 });
 document.addEventListener('click', e => {
-  if (e.target.id !== 'nclear' || !V || !confirm('確定清除全部筆記？')) return;
-  localStorage.removeItem('wwn' + NS + V.code); document.querySelectorAll('#notes input').forEach(i => i.value = '');
+  if (e.target.id !== 'nclear' || !V || !confirm('確定清除全部筆記和顏色標記？')) return;
+  localStorage.removeItem('wwn' + NS + V.code); localStorage.removeItem('wwc' + NS + V.code); syncNotes(); document.querySelectorAll('#notes input').forEach(i => i.value = '');
+});
+document.addEventListener('click', e => { // 顏色標記：先點號碼，再點顏色
+  const n = e.target.closest('[data-cn]'), c = e.target.closest('[data-cc]'); if (!V || (!n && !c)) return;
+  if (n) cSel = cSel === +n.dataset.cn ? null : +n.dataset.cn;
+  else if (cSel) { const d = markStore(), i = +c.dataset.cc; if (d[cSel] === i) delete d[cSel]; else d[cSel] = i; try { localStorage.setItem('wwc' + NS + V.code, JSON.stringify(d)); } catch {} }
+  syncNotes();
 });
 function render() {
   syncNotes();

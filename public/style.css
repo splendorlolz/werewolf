@@ -6,6 +6,8 @@ header{padding:10px 14px;background:#1b1f2a;font-size:15px;position:sticky;top:0
 main{padding:0 14px 20px}
 input,textarea{-webkit-user-select:text;user-select:text}
 #notes{margin:10px 14px calc(40px + env(safe-area-inset-bottom));background:#2b3245;border-radius:12px;padding:8px 14px 14px}#notes summary{font-weight:700;padding:8px 0}
+.cmark{margin:4px 0 12px}.cnums{display:flex;gap:6px;overflow-x:auto;padding:4px 0 8px;-webkit-overflow-scrolling:touch}.cnum{flex:0 0 auto;min-width:46px;height:46px;padding:0;font-weight:700;border:3px solid transparent;color:#fff}.cnum.dead{opacity:.45;text-decoration:line-through}.cnum.sel{border-color:#fff}
+.cpal{display:flex;align-items:center;gap:10px;margin:6px 0 4px;flex-wrap:wrap}#csel{font-size:15px;color:#bcd;flex-basis:100%}.cc{width:46px;height:46px;padding:0;border-radius:50%;border:3px solid #0006}.cpal.off .cc{opacity:.45}
 .nrow{display:flex;align-items:center;gap:8px;margin:6px 0}.nrow b{min-width:36px;height:36px;line-height:36px;text-align:center;border-radius:8px;background:#3a4256}.nrow input{margin:0;flex:1;padding:8px 10px;font-size:16px;background:#1b1f2a}.nrow.dead b{opacity:.4;text-decoration:line-through}.nrow.me b{background:#4b6cff}h2,h3{margin:14px 0 8px}
 button,select{font:inherit;color:#fff;background:#3a4256;border:0;border-radius:12px;padding:14px;min-height:50px}
 button.big{width:100%;margin:6px 0;background:#4b6cff;font-weight:700}button.red{background:#c0392b}button.sm{padding:6px 12px;min-height:34px;font-size:15px}
