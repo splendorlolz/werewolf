@@ -3,6 +3,9 @@ const crypto = require('crypto');
 const { ROLES, NIGHT_ORDER, CALLS } = require('./roles');
 const { DEFAULT_RULES, RULE_OPTS, resolveNight, checkWin } = require('./rules');
 const E = m => new Error(m);
+const SHOOTERS = ['hunter', 'wolfking'];
+const isWolf = p => !!p.role && ROLES[p.role].team === 'wolf';
+const isActor = (p, step) => step === 'werewolf' ? isWolf(p) : p.role === step;
 const rnd = n => crypto.randomInt(n);
 const DEF_TIME = { buffer: 10000, close: 5000, fakeMin: 10000, fakeMax: 25000, stepTimeout: 120000 };
 const HOST_ACTS = ['kick', 'count', 'deal', 'rule', 'bc', 'host', 'start', 'again', 'skip', 'startVote', 'endVote', 'endSign', 'endShVote', 'startSheriff', 'skipSheriff'];
@@ -10,7 +13,7 @@ const HOST_ACTS = ['kick', 'count', 'deal', 'rule', 'bc', 'host', 'start', 'agai
 class Room {
   constructor(code, time = {}, onChange = () => {}) {
     this.code = code; this.time = { ...DEF_TIME, ...time }; this.onChange = onChange;
-    this.players = []; this.counts = { werewolf: 1, seer: 1, witch: 0, hunter: 0, guard: 0, villager: 2 };
+    this.players = []; this.counts = { werewolf: 1, seer: 1, witch: 0, hunter: 0, guard: 0, idiot: 0, knight: 0, wolfking: 0, whitewolf: 0, villager: 2 };
     this.rules = { ...DEFAULT_RULES }; this.dealMode = 'physical';
     this.reset(); this.ann = []; this.annId = 0; this.touch();
   }
@@ -30,7 +33,7 @@ class Room {
     if (this.phase !== 'lobby') throw E('遊戲已開始，無法加入');
     if (this.bySeat(seat)) throw E('座位號已被使用');
     const first = !this.players.length;
-    const p = { id: crypto.randomBytes(6).toString('hex'), token: crypto.randomBytes(16).toString('hex'), seat, name, role: null, alive: true, conns: 0, host: first, bc: first, ok: false, seerLog: [] };
+    const p = { id: crypto.randomBytes(6).toString('hex'), token: crypto.randomBytes(16).toString('hex'), seat, name, role: null, alive: true, conns: 0, host: first, bc: first, ok: false, seerLog: [], revealed: false, used: false };
     this.players.push(p); this.emit(); return p;
   }
 
@@ -51,10 +54,13 @@ class Room {
     else if (t === 'night') this.nightAct(p, m);
     else if (t === 'vote') {
       if (this.phase !== 'day' || this.stage !== 'vote' || !p.alive) throw E('現在不能投票');
+      if (p.revealed) throw E('白痴已翻牌，不能投票');
       const s = +m.target || 0; if (s) this.alive(s);
       this.votes[p.id] = s;
-      if (this.players.filter(q => q.alive).every(q => this.votes[q.id] !== undefined)) this.resolveVote();
-    } else if (t === 'run') {
+      if (this.players.filter(q => q.alive && !q.revealed).every(q => this.votes[q.id] !== undefined)) this.resolveVote();
+    } else if (t === 'explode') this.explode(p, m);
+    else if (t === 'duel') this.duel(p, m);
+    else if (t === 'run') {
       if (this.phase !== 'day' || this.stage !== 'sh_sign' || !p.alive) throw E('現在不能報名');
       this.signs[p.id] = !!m.run;
     } else if (t === 'shvote') {
@@ -72,7 +78,7 @@ class Room {
       case 'kick': { lobby(); const q = this.bySeat(+m.seat); if (!q || q === p) throw E('無法踢出'); this.players = this.players.filter(x => x !== q); break; }
       case 'count': {
         lobby(); const r = m.role; if (!ROLES[r]) throw E('角色錯誤');
-        const max = ROLES[r].camp === 'god' ? 1 : 20;
+        const max = ROLES[r].max || (ROLES[r].camp === 'god' ? 1 : 20);
         this.counts[r] = Math.max(0, Math.min(max, this.counts[r] + (+m.delta > 0 ? 1 : -1))); break;
       }
       case 'deal': lobby(); if (!['physical', 'random'].includes(m.mode)) throw E('發牌方式錯誤'); this.dealMode = m.mode; break;
@@ -80,7 +86,7 @@ class Room {
       case 'bc': { const q = this.bySeat(+m.seat); if (!q) throw E('找不到玩家'); this.players.forEach(x => x.bc = false); q.bc = true; break; }
       case 'host': { const q = this.bySeat(+m.seat); if (!q) throw E('找不到玩家'); p.host = false; q.host = true; break; }
       case 'start': lobby(); this.start(); break;
-      case 'again': if (this.phase !== 'ended') throw E('遊戲尚未結束'); this.reset(); this.players.forEach(x => { x.role = null; x.alive = true; x.ok = false; x.seerLog = []; }); break;
+      case 'again': if (this.phase !== 'ended') throw E('遊戲尚未結束'); this.reset(); this.players.forEach(x => { x.role = null; x.alive = true; x.ok = false; x.seerLog = []; x.revealed = false; x.used = false; }); break;
       case 'skip':
         if (this.phase === 'night' && this.stage === 'open') this.finishStep();
         else if (this.phase === 'day' && this.stage === 'confirm') { this.pending.forEach(e => { if (e.seat === this.sheriff) this.sheriff = 0; e.ok = true; }); this.checkQueue(); }
@@ -98,10 +104,11 @@ class Room {
     const n = this.players.length, c = this.counts, tot = Object.values(c).reduce((a, b) => a + b, 0);
     if (n < 4) throw E('至少需要 4 人');
     if (tot !== n) throw E(`角色總數(${tot})需等於玩家人數(${n})`);
-    if (c.werewolf < 1) throw E('至少需要 1 隻狼');
-    if (tot - c.werewolf < 1) throw E('至少需要 1 位好人');
+    const wolves = Object.keys(c).filter(r => ROLES[r].team === 'wolf').reduce((a, r) => a + c[r], 0);
+    if (wolves < 1) throw E('至少需要 1 隻狼（狼人／狼王／白狼王）');
+    if (tot - wolves < 1) throw E('至少需要 1 位好人');
     this.config = { ...c }; this.reset(); this.phase = 'deal';
-    this.players.forEach(p => { p.role = null; p.alive = true; p.ok = false; p.seerLog = []; });
+    this.players.forEach(p => { p.role = null; p.alive = true; p.ok = false; p.seerLog = []; p.revealed = false; p.used = false; });
     if (this.dealMode === 'random') {
       const deck = []; for (const r in c) for (let i = 0; i < c[r]; i++) deck.push(r);
       for (let i = deck.length - 1; i > 0; i--) { const j = rnd(i + 1); [deck[i], deck[j]] = [deck[j], deck[i]]; }
@@ -114,13 +121,13 @@ class Room {
   startNight() {
     this.phase = 'night'; this.stage = null;
     this.na = { wolf: {}, guard: 0, save: false, poison: 0, wolfT: 0, done: {} };
-    this.steps = NIGHT_ORDER.filter(r => this.config[r] > 0); this.si = -1;
+    this.steps = NIGHT_ORDER.filter(r => r === 'werewolf' ? Object.keys(this.config).some(k => this.config[k] > 0 && ROLES[k].team === 'wolf') : this.config[r] > 0); this.si = -1;
     this.say(`第 ${this.round} 夜，天黑請閉眼`); this.nextStep();
   }
   nextStep() {
     if (++this.si >= this.steps.length) return this.dawn();
     const r = this.step = this.steps[this.si]; this.stage = 'open'; this.say(CALLS[r][0]);
-    this.acts = this.players.filter(p => p.alive && p.role === r);
+    this.acts = this.players.filter(p => p.alive && isActor(p, r));
     if (!this.acts.length) this.setT(() => this.toBuffer(), this.time.fakeMin + rnd(this.time.fakeMax - this.time.fakeMin + 1));
     else this.setT(() => this.finishStep(), this.time.stepTimeout);
   }
@@ -136,7 +143,7 @@ class Room {
   }
   toBuffer() { this.stage = 'buffer'; this.setT(() => { this.say(CALLS[this.step][1]); this.stage = 'close'; this.setT(() => this.nextStep(), this.time.close); }, this.time.buffer); }
   nightAct(p, m) {
-    if (this.phase !== 'night' || this.stage !== 'open' || p.role !== this.step || !p.alive) throw E('現在不是你的回合');
+    if (this.phase !== 'night' || this.stage !== 'open' || !isActor(p, this.step) || !p.alive) throw E('現在不是你的回合');
     const r = this.step, na = this.na, tg = +m.target || 0, R = this.round;
     if (r === 'guard') {
       if (tg) { this.alive(tg); if (tg === this.lastGuard && !this.rules.guardSameTwice) throw E('不能連續兩晚守護同一人'); }
@@ -206,14 +213,14 @@ class Room {
   dayConfirm(p, m) {
     const e = this.phase === 'day' && this.stage === 'confirm' && this.pending.find(x => x.seat === p.seat && !x.ok);
     if (!e) throw E('不需要確認');
-    const hs = p.role === 'hunter' && (e.cause !== 'poison' || this.rules.hunterShootWhenPoisoned), isS = p.seat === this.sheriff;
+    const hs = SHOOTERS.includes(p.role) && (e.cause !== 'poison' || this.rules.hunterShootWhenPoisoned), isS = p.seat === this.sheriff;
     if (hs && m.shoot === undefined) throw E('請選擇是否開槍');
     if (isS && m.badge === undefined) throw E('請選擇警徽移交對象');
     const s = hs ? +m.shoot || 0 : 0, b = isS ? +m.badge || 0 : 0;
     if (s) this.alive(s); if (b) this.alive(b);
     if (b && b === s) throw E('警徽不能移交給被你帶走的人');
     if (isS) { this.sheriff = b; this.say(b ? `警長${p.seat}號把警徽移交給${b}號` : `警長${p.seat}號的警徽消失了`); }
-    if (s) { this.say(`${p.seat}號是獵人，開槍帶走了${s}號`); this.kill([{ seat: s, cause: 'shot' }]); }
+    if (s) { this.say(`${p.seat}號是${ROLES[p.role].name}，開槍帶走了${s}號`); this.kill([{ seat: s, cause: 'shot' }]); }
     e.ok = true; this.checkQueue();
   }
   checkQueue() {
@@ -226,31 +233,51 @@ class Room {
   }
   resolveVote() {
     const cnt = {}, detail = [];
-    for (const p of this.players.filter(q => q.alive)) { const t = this.votes[p.id] || 0; detail.push({ from: p.seat, to: t }); if (t) cnt[t] = (cnt[t] || 0) + (p.seat === this.sheriff ? 1.5 : 1); }
+    for (const p of this.players.filter(q => q.alive && !q.revealed)) { const t = this.votes[p.id] || 0; detail.push({ from: p.seat, to: t }); if (t) cnt[t] = (cnt[t] || 0) + (p.seat === this.sheriff ? 1.5 : 1); }
     const max = Math.max(0, ...Object.values(cnt)), top = Object.keys(cnt).filter(k => cnt[k] === max);
     this.lastVote = detail; this.log.push(`第${this.round}天投票：` + detail.map(d => `${d.from}${d.from === this.sheriff ? '(警長1.5票)' : ''}→${d.to || '棄票'}`).join('、'));
     this.pending = []; this.stage = 'confirm'; this.next = 'night';
-    if (max && top.length === 1) { this.say(`${top[0]}號 被投票放逐`); this.kill([{ seat: +top[0], cause: 'vote' }]); }
+    if (max && top.length === 1) {
+      const x = this.bySeat(+top[0]);
+      if (x.role === 'idiot' && !x.revealed) { x.revealed = true; this.say(`${x.seat}號被投票放逐，翻牌是白痴，免於死亡，但失去投票權`); }
+      else { this.say(`${top[0]}號 被投票放逐`); this.kill([{ seat: +top[0], cause: 'vote' }]); }
+    }
     else this.say('投票結果平票或無人得票，今天沒有人被放逐');
     this.checkQueue();
+  }
+  explode(p, m) { // 白狼王白天自爆
+    if (this.phase !== 'day' || this.stage !== 'discuss' || !p.alive || p.role !== 'whitewolf') throw E('現在不能自爆');
+    const t = this.alive(m.target); if (t === p) throw E('請選擇其他玩家');
+    this.say(`${p.seat}號是白狼王，自爆並帶走了${t.seat}號`);
+    this.kill([{ seat: p.seat, cause: 'explode' }, { seat: t.seat, cause: 'shot' }]);
+    this.stage = 'confirm'; this.next = 'night'; this.pendingSaid = false; this.checkQueue();
+  }
+  duel(p, m) { // 騎士白天決鬥（限一次）
+    if (this.phase !== 'day' || this.stage !== 'discuss' || !p.alive || p.role !== 'knight') throw E('現在不能決鬥');
+    if (p.used) throw E('決鬥只能使用一次');
+    const t = this.alive(m.target); if (t === p) throw E('請選擇其他玩家');
+    p.used = true; this.say(`${p.seat}號是騎士，翻牌決鬥${t.seat}號`);
+    if (isWolf(t)) { this.say(`${t.seat}號是狼人，決鬥成功，直接進入夜晚`); this.kill([{ seat: t.seat, cause: 'duel' }]); this.next = 'night'; }
+    else { this.say(`${t.seat}號是好人，決鬥失敗，騎士${p.seat}號死亡`); this.kill([{ seat: p.seat, cause: 'duel' }]); this.next = 'discuss'; }
+    this.stage = 'confirm'; this.pendingSaid = false; this.checkQueue();
   }
   end(w) { clearTimeout(this.timer); this.phase = 'ended'; this.stage = null; this.winner = w; this.say(`遊戲結束，${w === 'wolf' ? '狼人' : '好人'}陣營獲勝`); }
 
   // ---- 每位玩家專屬的畫面資料（防偷看的關鍵）----
   view(me) {
     const ended = this.phase === 'ended', started = !['lobby', 'deal'].includes(this.phase);
-    const wolfMate = q => started && me.role === 'werewolf' && q.role === 'werewolf';
+    const wolfMate = q => started && isWolf(me) && isWolf(q);
     const v = {
       code: this.code, phase: this.phase, round: this.round, stage: this.stage, step: this.phase === 'night' ? this.step : null,
       roles: ROLES, counts: this.counts, rules: this.rules, dealMode: this.dealMode, config: this.config || null,
-      ver: 3, ann: this.ann.slice(-20), sheriff: this.sheriff,
-      you: { seat: me.seat, name: me.name, host: me.host, bc: me.bc, alive: me.alive, role: me.role, ok: me.ok },
-      players: this.players.map(q => ({ seat: q.seat, name: q.name, alive: q.alive, online: q.conns > 0, host: q.host, bc: q.bc, role: (ended || q === me || wolfMate(q)) ? q.role : undefined })),
+      ver: 4, ann: this.ann.slice(-20), sheriff: this.sheriff,
+      you: { seat: me.seat, name: me.name, host: me.host, bc: me.bc, alive: me.alive, revealed: me.revealed, role: me.role, ok: me.ok },
+      players: this.players.map(q => ({ seat: q.seat, name: q.name, alive: q.alive, revealed: q.revealed, online: q.conns > 0, host: q.host, bc: q.bc, role: (ended || q === me || wolfMate(q)) ? q.role : undefined })),
     };
     if (this.phase === 'deal') { v.taken = {}; this.players.forEach(q => { if (q.role) v.taken[q.role] = (v.taken[q.role] || 0) + 1; }); v.waiting = this.players.filter(q => !q.ok).length; }
     if (me.role === 'seer') v.you.seerLog = me.seerLog;
     if (me.role === 'witch') v.you.potion = this.potion;
-    if (this.phase === 'night' && this.stage === 'open' && me.alive && me.role === this.step) {
+    if (this.phase === 'night' && this.stage === 'open' && me.alive && isActor(me, this.step)) {
       const a = { role: this.step, done: !!this.na.done[me.id] };
       if (this.step === 'guard') a.last = this.lastGuard;
       if (this.step === 'werewolf') { a.picks = {}; this.acts.forEach(w => { if (this.na.wolf[w.id] !== undefined) a.picks[w.seat] = this.na.wolf[w.id]; }); }
@@ -260,10 +287,11 @@ class Room {
     if (this.phase === 'day') {
       v.waitSeats = this.pending.filter(e => !e.ok).map(e => e.seat);
       const e = this.pending.find(x => x.seat === me.seat && !x.ok);
-      if (e) v.mustConfirm = { canShoot: me.role === 'hunter' && (e.cause !== 'poison' || this.rules.hunterShootWhenPoisoned), badge: me.seat === this.sheriff };
+      if (e) v.mustConfirm = { canShoot: SHOOTERS.includes(me.role) && (e.cause !== 'poison' || this.rules.hunterShootWhenPoisoned), badge: me.seat === this.sheriff };
       if (this.stage === 'sh_sign') v.sh = { cands: this.players.filter(q => this.signs[q.id]).map(q => q.seat), mine: this.signs[me.id] };
       if (this.stage === 'sh_vote') v.sh = { cands: this.cands, voted: this.players.filter(q => this.shv[q.id] !== undefined).map(q => q.seat), canVote: me.alive && !this.cands.includes(me.seat) && this.shv[me.id] === undefined };
-      if (this.stage === 'vote') { v.voted = this.players.filter(q => this.votes[q.id] !== undefined).map(q => q.seat); v.canVote = me.alive && this.votes[me.id] === undefined; }
+      if (this.stage === 'vote') { v.voted = this.players.filter(q => this.votes[q.id] !== undefined).map(q => q.seat); v.canVote = me.alive && !me.revealed && this.votes[me.id] === undefined; }
+      if (this.stage === 'discuss') { v.canExplode = me.alive && me.role === 'whitewolf'; v.canDuel = me.alive && me.role === 'knight' && !me.used; }
       v.lastVote = this.lastVote;
     }
     if (ended) { v.winner = this.winner; v.nlog = this.nlog; v.log = this.log; }

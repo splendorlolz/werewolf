@@ -1,10 +1,10 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const VER = 3, NS = new URLSearchParams(location.search).get('p') || ''; // ?p=2 可在同一支手機開多個分頁測試
+const VER = 4, NS = new URLSearchParams(location.search).get('p') || ''; // ?p=2 可在同一支手機開多個分頁測試
 let S = JSON.parse(localStorage.getItem('ww' + NS) || 'null'), V = null, es = null, held = false, sel = null, key = '', wsave = false, shootC, speakOn = false, lastId = null, tmr;
 const urlCode = (location.pathname.match(/^\/r\/(\d{4})/) || [])[1] || '';
-const NAMES = { witchSelfSave: '女巫自救', witchBothSameNight: '女巫同晚雙藥', guardSameTwice: '守衛連守同人', guardAndSaveDies: '同守同救死亡', hunterShootWhenPoisoned: '獵人被毒可開槍', winMode: '勝負模式', sheriff: '警長競選' };
+const NAMES = { witchSelfSave: '女巫自救', witchBothSameNight: '女巫同晚雙藥', guardSameTwice: '守衛連守同人', guardAndSaveDies: '同守同救死亡', hunterShootWhenPoisoned: '獵人／狼王被毒可開槍', winMode: '勝負模式', sheriff: '警長競選' };
 const OPTS = { witchSelfSave: [['never', '不可以'], ['firstNight', '僅第一晚'], ['always', '可以']], winMode: [['side', '屠邊'], ['all', '屠城']] };
 const yn = [[true, '是'], [false, '否']];
 const api = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || '錯誤'); return j; }));
@@ -15,7 +15,12 @@ function connect() {
   es = new EventSource(`/api/events?code=${S.code}&token=${S.token}`);
   es.addEventListener('state', e => { V = JSON.parse(e.data); const k = [V.phase, V.round, V.step, V.stage].join(); if (k !== key) { key = k; sel = null; wsave = false; shootC = undefined; } speak(); render(); });
   es.addEventListener('kicked', () => leave('你已被移出房間'));
-  es.onerror = () => { if (es.readyState === 2) leave('房間已不存在，請重新加入'); };
+  es.onerror = () => { // 連線中斷時先確認房間還在，不要因為重新整理或網路抖動就把玩家登出
+    if (es.readyState !== 2 || !S) return;
+    const ac = new AbortController(), url = `/api/events?code=${S.code}&token=${S.token}`;
+    fetch(url, { signal: ac.signal }).then(r => { ac.abort(); if (r.status === 404) leave('房間已不存在，請重新加入'); else setTimeout(() => S && connect(), 1500); })
+      .catch(() => setTimeout(() => S && connect(), 2000));
+  };
 }
 function leave(m) { if (es) es.close(); S = null; V = null; localStorage.removeItem('ww' + NS); if (m) err(m); render(); }
 function speak() {
@@ -24,11 +29,40 @@ function speak() {
   if (V.you.bc && speakOn) a.filter(x => x.id > lastId).forEach(x => { const u = new SpeechSynthesisUtterance(x.text); u.lang = 'zh-TW'; u.rate = .95; const v = speechSynthesis.getVoices().find(v => /zh/i.test(v.lang)); if (v) u.voice = v; speechSynthesis.speak(u); });
   lastId = a[a.length - 1].id;
 }
-const grid = (ok, picked, marks = {}) => `<div class=grid>${V.players.map(p => `<button class="seat ${p.alive ? '' : 'dead'} ${ok(p) ? '' : 'off'} ${picked === p.seat ? 'sel' : ''}" data-seat=${p.seat}><b>${p.seat === V.sheriff ? '👮' : ''}${p.seat}</b><small>${esc(p.name)}${marks[p.seat] || ''}</small></button>`).join('')}</div>`;
+const grid = (ok, picked, marks = {}) => `<div class=grid>${V.players.map(p => `<button class="seat ${p.alive ? '' : 'dead'} ${ok(p) ? '' : 'off'} ${picked === p.seat ? 'sel' : ''}" data-seat=${p.seat}><b>${p.seat === V.sheriff ? '👮' : ''}${p.seat}</b><small>${esc(p.name)}${p.revealed ? ' 🃏' : ''}${marks[p.seat] || ''}</small></button>`).join('')}</div>`;
+const CAMPS = [['god', '🧙 神職'], ['villager', '🏘 平民'], ['wolf', '🐺 狼人']];
+const byCamp = (keys, fn) => CAMPS.map(([c, t]) => { const ks = keys.filter(r => V.roles[r].camp === c); return ks.length ? `<h4 class=camp>${t}</h4>` + ks.map(fn).join('') : ''; }).join('');
 const btn = (a, t, cls = 'big', d = '') => `<button class="${cls}" data-a="${a}" ${d}>${t}</button>`;
 const sel2 = (id, opts, cur) => `<select data-rule="${id}">${opts.map(([v, t]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
 
+let notesKey = '';
+const noteStore = () => { try { return JSON.parse(localStorage.getItem('wwn' + NS + V.code) || '{}'); } catch { return {}; } };
+function syncNotes() { // 筆記區獨立於 #main，狀態更新時不會重建，所以打字不會被中斷
+  const box = $('#notes');
+  if (!V || V.phase === 'lobby') { box.hidden = true; return; }
+  box.hidden = false;
+  const k = V.code + ':' + V.players.map(p => p.seat + '|' + p.name).join(',');
+  if (k !== notesKey) {
+    notesKey = k; const data = noteStore(), list = box.querySelector('.nlist'); list.textContent = '';
+    V.players.forEach(p => {
+      const row = document.createElement('div'), b = document.createElement('b'), i = document.createElement('input');
+      row.className = 'nrow'; row.dataset.n = p.seat; b.textContent = p.seat;
+      i.maxLength = 60; i.placeholder = p.name + '：筆記'; i.value = data[p.seat] || ''; i.dataset.note = p.seat;
+      row.append(b, i); list.append(row);
+    });
+  }
+  box.querySelectorAll('.nrow').forEach(r => { const p = V.players.find(q => q.seat === +r.dataset.n); r.classList.toggle('dead', !p.alive); r.classList.toggle('me', p.seat === V.you.seat); });
+}
+document.addEventListener('input', e => {
+  const s = e.target.dataset && e.target.dataset.note; if (!s || !V) return;
+  const d = noteStore(); d[s] = e.target.value; try { localStorage.setItem('wwn' + NS + V.code, JSON.stringify(d)); } catch {}
+});
+document.addEventListener('click', e => {
+  if (e.target.id !== 'nclear' || !V || !confirm('確定清除全部筆記？')) return;
+  localStorage.removeItem('wwn' + NS + V.code); document.querySelectorAll('#notes input').forEach(i => i.value = '');
+});
 function render() {
+  syncNotes();
   const m = $('#main');
   if (!S || !V) {
     $('#top').textContent = '狼人殺・免上帝'; $('#ann').textContent = ''; document.body.className = '';
@@ -47,10 +81,10 @@ function render() {
   m.innerHTML = h;
 }
 function card() {
-  const r = V.roles[V.you.role], mates = V.players.filter(p => p.role === 'werewolf' && p.seat !== V.you.seat).map(p => `${p.seat}號${p.alive ? '' : '(死)'}`).join('、');
+  const r = V.roles[V.you.role], mates = V.players.filter(p => p.role && V.roles[p.role].team === 'wolf' && p.seat !== V.you.seat).map(p => `${p.seat}號${V.roles[p.role].name}${p.alive ? '' : '(死)'}`).join('、');
   let extra = '';
   if (held) {
-    if (V.you.role === 'werewolf') extra = `<p>隊友：${mates || '無'}</p>`;
+    if (V.roles[V.you.role].team === 'wolf') extra = `<p>隊友：${mates || '無'}</p>`;
     if (V.you.seerLog) extra = '<p>查驗紀錄：' + (V.you.seerLog.map(l => `第${l.round}夜 ${l.seat}號=${l.res === 'wolf' ? '🐺狼人' : '😇好人'}`).join('；') || '無') + '</p>';
     if (V.you.potion) extra = `<p>解藥${V.you.potion.save ? '還在' : '已用'}／毒藥${V.you.potion.poison ? '還在' : '已用'}</p>`;
   }
@@ -61,7 +95,7 @@ function lobby() {
   let h = `<div class=box><img class=qr src="https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(url)}"><p style="text-align:center">房號 <b>${V.code}</b><br><small class=mut>${esc(url)}</small></p></div><h3>玩家（${V.players.length}）</h3>`;
   h += V.players.map(p => `<div class=row><span>${p.seat}號 ${esc(p.name)}${p.host ? '<span class=tag>房主</span>' : ''}${p.bc ? '<span class=tag>廣播機</span>' : ''}${p.online ? '' : '<span class=tag style="background:#777">離線</span>'}</span>${y.host && p.seat !== y.seat ? `<span>${btn('bc:' + p.seat, '廣播', 'sm')} ${btn('host:' + p.seat, '房主', 'sm')} ${btn('kick:' + p.seat, '踢', 'sm red')}</span>` : ''}</div>`).join('');
   if (!y.host) return h + '<p>等待房主設定並開始遊戲…</p>';
-  h += `<h3>角色（共 ${tot}／玩家 ${V.players.length}）</h3>` + Object.keys(V.roles).map(r => `<div class=row><span>${V.roles[r].name}</span><span>${btn('c-:' + r, '－', 'sm')} <b>${V.counts[r]}</b> ${btn('c+:' + r, '＋', 'sm')}</span></div>`).join('');
+  h += `<h3>角色（共 ${tot}／玩家 ${V.players.length}）</h3>` + byCamp(Object.keys(V.roles), r => `<div class=row><span>${V.roles[r].name}</span><span>${btn('c-:' + r, '－', 'sm')} <b>${V.counts[r]}</b> ${btn('c+:' + r, '＋', 'sm')}</span></div>`);
   h += `<h3>發牌方式</h3>${sel2('deal', [['physical', '抽實體牌'], ['random', '系統隨機發牌']], V.dealMode)}<h3>規則</h3>`;
   h += Object.keys(NAMES).map(k => `<div class=row><span>${NAMES[k]}</span>${sel2(k, OPTS[k] || yn, V.rules[k])}</div>`).join('');
   return h + btn('start', '開始遊戲');
@@ -70,7 +104,7 @@ function deal() {
   const y = V.you; if (y.ok) return `<h3>已確認，等待其他 ${V.waiting} 人…</h3>`;
   if (V.dealMode === 'random') return `<p>按住下方身分卡查看，記住後按確認。</p>${btn('confirm', '我已看過身分')}`;
   const rs = Object.keys(V.config).filter(r => V.config[r] > 0);
-  return `<p>請選擇你抽到的身分：</p>` + rs.map(r => `<button class="big ${y.role === r ? '' : 'red'}" style="${y.role === r ? '' : 'background:#3a4256'}" data-a="pick:${r}">${V.roles[r].name}</button>`).join('') + btn('confirm', '確認身分', 'big', y.role ? '' : 'disabled');
+  return `<p>請選擇你抽到的身分：</p>` + byCamp(rs, r => `<button class="big ${y.role === r ? '' : 'red'}" style="${y.role === r ? '' : 'background:#3a4256'}" data-a="pick:${r}">${V.roles[r].name}</button>`) + btn('confirm', '確認身分', 'big', y.role ? '' : 'disabled');
 }
 function nightV() {
   const a = V.act, y = V.you;
@@ -94,12 +128,15 @@ function dayV() {
   } else if (V.stage === 'confirm') {
     const mc = V.mustConfirm;
     if (mc) {
-      if (mc.canShoot && shootC === undefined) h = `<h2>你已死亡</h2><p>你是獵人，要開槍嗎？</p>${grid(p => p.alive, sel)}${btn('shoot', '開槍', 'big red', sel ? '' : 'disabled')}${btn('noshoot', '不開槍')}`;
+      if (mc.canShoot && shootC === undefined) h = `<h2>你已死亡</h2><p>你是${V.roles[y.role].name}，要開槍嗎？</p>${grid(p => p.alive, sel)}${btn('shoot', '開槍', 'big red', sel ? '' : 'disabled')}${btn('noshoot', '不開槍')}`;
       else if (mc.badge) h = `<h2>你是警長</h2><p>請選擇警徽移交對象：</p>${grid(p => p.alive, sel)}${btn('badge', '移交警徽', 'big', sel ? '' : 'disabled')}${btn('badge0', '警徽消失', 'big red')}`;
       else h = `<h2>你已死亡</h2>${btn('confirm', '確認')}`;
     } else h = `<h3>等待 ${V.waitSeats.join('、')} 號 確認…</h3>`;
     if (y.host) h += btn('skip', '略過等待', 'sm');
-  } else if (V.stage === 'discuss') h = '<h3>討論中</h3>' + (y.host ? btn('startVote', '開始投票') : '');
+  } else if (V.stage === 'discuss') {
+    h = '<h3>討論中</h3>' + (y.host ? btn('startVote', '開始投票') : '');
+    if (V.canExplode || V.canDuel) h += `<div class=box><b>${V.canExplode ? '💥 白狼王自爆：選一人帶走' : '⚔️ 騎士決鬥（限一次）：選一人'}</b>${grid(p => p.alive && p.seat !== y.seat, sel)}${btn(V.canExplode ? 'explode' : 'duel', V.canExplode ? '自爆並帶走' : '翻牌決鬥', 'big red', sel ? '' : 'disabled')}</div>`;
+  }
   else if (V.stage === 'vote') {
     h = `<h3>投票（已投：${V.voted.join('、') || '無'}）${V.sheriff ? '<br><small class=mut>警長 ' + V.sheriff + ' 號為 1.5 票</small>' : ''}</h3>` + (V.canVote ? `${grid(p => p.alive, sel)}${btn('vote', '投票', 'big', sel ? '' : 'disabled')}${btn('vote0', '棄票', 'big red')}` : '<p>等待其他人…</p>') + (y.host ? btn('endVote', '結束投票', 'sm') : '');
   }
@@ -120,6 +157,8 @@ const H = {
   shoot: () => V.mustConfirm.badge ? (shootC = sel, sel = null, render()) : act('confirm', { shoot: sel }),
   noshoot: () => V.mustConfirm.badge ? (shootC = 0, sel = null, render()) : act('confirm', { shoot: 0 }),
   badge: () => act('confirm', { shoot: shootC, badge: sel }), badge0: () => act('confirm', { shoot: shootC, badge: 0 }),
+  explode: () => confirm('確定要自爆並帶走 ' + sel + ' 號嗎？') && act('explode', { target: sel }),
+  duel: () => confirm('確定要向 ' + sel + ' 號決鬥嗎？（只能一次）') && act('duel', { target: sel }),
   startSheriff: () => act('startSheriff'), skipSheriff: () => act('skipSheriff'),
   run: () => act('run', { run: true }), norun: () => act('run', { run: false }), endSign: () => act('endSign'),
   shvote: () => act('shvote', { target: sel }), shvote0: () => act('shvote', { target: 0 }), endShVote: () => act('endShVote'),
@@ -150,4 +189,5 @@ const hold = v => { if (held !== v) { held = v; if (V) render(); } };
 document.addEventListener('pointerdown', e => { if (e.target.closest('[data-hold]')) hold(true); });
 ['pointerup', 'pointercancel', 'contextmenu'].forEach(t => document.addEventListener(t, () => hold(false)));
 document.addEventListener('visibilitychange', () => hold(false)); window.addEventListener('blur', () => hold(false));
+window.addEventListener('pagehide', () => { if (es) es.onerror = null; });
 if (S) connect(); else render();

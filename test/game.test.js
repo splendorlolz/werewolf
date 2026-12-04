@@ -8,7 +8,7 @@ const until = async (f, ms = 3000) => { const t = Date.now(); while (!f()) { if 
 function mk(counts, rules = {}) {
   const r = new Room('1234', T); const n = Object.values(counts).reduce((a, b) => a + b, 0);
   for (let i = 1; i <= n; i++) r.add('P' + i, i);
-  Object.assign(r.counts, { werewolf: 0, seer: 0, witch: 0, hunter: 0, guard: 0, villager: 0 }, counts); Object.assign(r.rules, rules);
+  Object.assign(r.counts, { werewolf: 0, seer: 0, witch: 0, hunter: 0, guard: 0, villager: 0 }, counts); Object.assign(r.rules, { sheriff: false }, rules);
   r.dealMode = 'random'; r.act(r.players[0], { type: 'start' }); return r;
 }
 const go = async r => { r.players.forEach(p => r.act(p, { type: 'confirm' })); };
@@ -81,4 +81,72 @@ test('HTTP：healthz、/r/1234、建立與加入、SSE 不含別人 token', asyn
   assert.equal((await post('/api/join', { code: c.j.code, name: 'C', seat: 2 })).s, 400);
   const body = await new Promise(ok => { http.get({ port, path: `/api/events?code=${c.j.code}&token=${c.j.token}` }, res => res.once('data', d => { ok(String(d)); res.destroy(); })); });
   assert.ok(!body.includes(j.j.token)); server.closeAllConnections(); server.close();
+});
+
+async function sheriffRoom() {
+  const r = mk({ werewolf: 1, villager: 4 }, { sheriff: true }); await go(r);
+  const w = of(r, 'werewolf')[0]; await step(r, 'werewolf'); r.act(w, { type: 'night', target: 0 });
+  await until(() => r.stage === 'sh_ask'); r.act(r.players[0], { type: 'startSheriff' });
+  r.act(r.players[0], { type: 'run', run: true }); r.act(r.players[1], { type: 'run', run: true });
+  r.act(r.players[0], { type: 'endSign' });
+  r.players.slice(2).forEach(p => r.act(p, { type: 'shvote', target: 1 }));
+  assert.equal(r.sheriff, 1); assert.equal(r.stage, 'discuss'); return r;
+}
+test('警長競選（公布死訊前）：當選後進入討論', async () => { await sheriffRoom(); });
+test('警長 1.5 票：1.5 票勝過 1 票', async () => {
+  const r = await sheriffRoom(); r.act(r.players[0], { type: 'startVote' });
+  r.players.forEach(p => r.act(p, { type: 'vote', target: p.seat === 1 ? 3 : p.seat === 2 ? 4 : 0 }));
+  assert.equal(r.players[2].alive, false); assert.equal(r.players[3].alive, true);
+});
+test('警長死亡：必須選警徽移交對象', async () => {
+  const r = await sheriffRoom(); r.act(r.players[0], { type: 'startVote' });
+  r.players.forEach(p => r.act(p, { type: 'vote', target: p.seat === 1 ? 0 : 1 }));
+  assert.throws(() => r.act(r.players[0], { type: 'confirm' }), /警徽/);
+  r.act(r.players[0], { type: 'confirm', badge: 2 }); assert.equal(r.sheriff, 2);
+});
+test('直接宣布死訊：略過警長競選', async () => {
+  const r = mk({ werewolf: 1, villager: 4 }, { sheriff: true }); await go(r);
+  const w = of(r, 'werewolf')[0]; await step(r, 'werewolf'); r.act(w, { type: 'night', target: 0 });
+  await until(() => r.stage === 'sh_ask');
+  assert.throws(() => r.act(r.players[1], { type: 'skipSheriff' }), /房主/);
+  r.act(r.players[0], { type: 'skipSheriff' }); assert.equal(r.stage, 'discuss'); assert.equal(r.sheriff, 0);
+});
+
+const WOLVES = ['werewolf', 'wolfking', 'whitewolf'];
+async function toDay(r) { // 夜晚所有狼隊友空刀 → 白天討論
+  await go(r); await step(r, 'werewolf');
+  r.players.filter(p => WOLVES.includes(p.role)).forEach(p => r.act(p, { type: 'night', target: 0 }));
+  await until(() => r.phase === 'day' && r.stage === 'discuss');
+}
+const confirmAll = r => r.pending.forEach(e => r.act(r.bySeat(e.seat), { type: 'confirm' }));
+const voteAll = (r, seat) => { r.act(r.players[0], { type: 'startVote' }); r.players.filter(p => p.alive && !p.revealed).forEach(p => r.act(p, { type: 'vote', target: p.seat === seat ? 0 : seat })); };
+test('白痴：被放逐翻牌免死、失去投票權', async () => {
+  const r = mk({ werewolf: 1, idiot: 1, villager: 3 }); await toDay(r);
+  const i = of(r, 'idiot')[0]; voteAll(r, i.seat);
+  assert.ok(i.alive && i.revealed); await until(() => r.phase === 'night' && r.round === 2);
+  await step(r, 'werewolf'); r.act(of(r, 'werewolf')[0], { type: 'night', target: 0 });
+  await until(() => r.stage === 'discuss'); r.act(r.players[0], { type: 'startVote' });
+  assert.throws(() => r.act(i, { type: 'vote', target: 1 }), /白痴/);
+});
+test('狼王：被放逐可開槍帶人；選擇狼隊友一起行動', async () => {
+  const r = mk({ werewolf: 1, wolfking: 1, villager: 3 }); await toDay(r);
+  const k = of(r, 'wolfking')[0], v = of(r, 'villager')[0]; voteAll(r, k.seat);
+  assert.throws(() => r.act(k, { type: 'confirm' }), /開槍/);
+  r.act(k, { type: 'confirm', shoot: v.seat }); assert.equal(v.alive, false);
+  assert.equal(r.view(of(r, 'werewolf')[0]).players.filter(p => p.role).length, 2);
+});
+test('白狼王：白天自爆帶走一人並直接入夜', async () => {
+  const r = mk({ werewolf: 1, whitewolf: 1, villager: 3 }); await toDay(r);
+  const w = of(r, 'whitewolf')[0], v = of(r, 'villager')[0];
+  assert.throws(() => r.act(v, { type: 'explode', target: w.seat }), /不能自爆/);
+  r.act(w, { type: 'explode', target: v.seat }); assert.ok(!w.alive && !v.alive);
+  confirmAll(r); await until(() => r.phase === 'night' && r.round === 2);
+});
+test('騎士：決鬥狼人成功（好人勝）／決鬥好人失敗（騎士死）', async () => {
+  const a = mk({ werewolf: 1, knight: 1, villager: 3 }); await toDay(a);
+  a.act(of(a, 'knight')[0], { type: 'duel', target: of(a, 'werewolf')[0].seat }); confirmAll(a);
+  assert.equal(a.phase, 'ended'); assert.equal(a.winner, 'good');
+  const b = mk({ werewolf: 1, knight: 1, idiot: 1, villager: 2 }); await toDay(b);
+  const kn = of(b, 'knight')[0]; b.act(kn, { type: 'duel', target: of(b, 'villager')[0].seat });
+  assert.equal(kn.alive, false); confirmAll(b); assert.equal(b.stage, 'discuss');
 });

@@ -6,3 +6,6 @@
 - **修改台詞**：roles.js 的 CALLS，以及 engine.js 內的 `this.say(...)`。**修改時間**：engine.js 頂端 DEF_TIME（毫秒）。
 - `public/`：app.js（畫面）、style.css、index.html。
 - 狀態只在記憶體；伺服器重啟，進行中的局會消失。
+- 警長：第 1 天公布死訊前報名→投票(engine.js 的 dawn/startShVote/resolveSh)；警長 1.5 票在 resolveVote；死亡移交警徽在 dayConfirm。規則 sheriff 可在大廳關閉。
+- 新角色：白痴(resolveVote 翻牌)、狼王(SHOOTERS，同獵人開槍)、白狼王(explode 白天自爆)、騎士(duel 決鬥，成功→直接入夜，失敗→騎士死、繼續討論)。大廳依 camp 分「神/民/狼」(app.js 的 CAMPS/byCamp)。
+- 筆記區：public/index.html 的 #notes + app.js 的 syncNotes（獨立於 #main，存在 localStorage 的 wwn<房號>）。
