@@ -272,7 +272,7 @@ class Room {
       roles: ROLES, counts: this.counts, rules: this.rules, dealMode: this.dealMode, config: this.config || null,
       ver: 4, ann: this.ann.slice(-20), sheriff: this.sheriff,
       you: { seat: me.seat, name: me.name, host: me.host, bc: me.bc, alive: me.alive, revealed: me.revealed, role: me.role, ok: me.ok },
-      players: this.players.map(q => ({ seat: q.seat, name: q.name, alive: q.alive, revealed: q.revealed, online: q.conns > 0, host: q.host, bc: q.bc, role: (ended || q === me || wolfMate(q)) ? q.role : undefined })),
+      players: [...this.players].sort((a, b) => a.seat - b.seat).map(q => ({ seat: q.seat, name: q.name, alive: q.alive, revealed: q.revealed, online: q.conns > 0, host: q.host, bc: q.bc, role: (ended || q === me || wolfMate(q)) ? q.role : undefined })),
     };
     if (this.phase === 'deal') { v.taken = {}; this.players.forEach(q => { if (q.role) v.taken[q.role] = (v.taken[q.role] || 0) + 1; }); v.waiting = this.players.filter(q => !q.ok).length; }
     if (me.role === 'seer') v.you.seerLog = me.seerLog;

@@ -13,7 +13,7 @@ const act = (type, x = {}) => api('/api/action', { code: S.code, token: S.token,
 function connect() {
   if (es) es.close();
   es = new EventSource(`/api/events?code=${S.code}&token=${S.token}`);
-  es.addEventListener('state', e => { V = JSON.parse(e.data); const k = [V.phase, V.round, V.step, V.stage].join(); if (k !== key) { key = k; sel = null; wsave = false; shootC = undefined; } speak(); render(); });
+  es.addEventListener('state', e => { V = JSON.parse(e.data); V.players.sort((a, b) => a.seat - b.seat); const k = [V.phase, V.round, V.step, V.stage].join(); if (k !== key) { key = k; sel = null; wsave = false; shootC = undefined; } speak(); render(); });
   es.addEventListener('kicked', () => leave('你已被移出房間'));
   es.onerror = () => { // 連線中斷時先確認房間還在，不要因為重新整理或網路抖動就把玩家登出
     if (es.readyState !== 2 || !S) return;
